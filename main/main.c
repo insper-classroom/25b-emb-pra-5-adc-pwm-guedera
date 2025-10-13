@@ -12,6 +12,7 @@
 
 #include "pico/stdlib.h"
 #include "pins.h"
+
 #include "ssd1306.h"
 
 #define UART_TX_PIN 0
@@ -123,122 +124,89 @@ void task_1(void *p) {
 
 int media_movel_x(uint16_t n, int index){
     static int buffer[5] = {0, 0 ,0 ,0 ,0};
-    static int soma = 0;
+    static int sum = 0;
 
-    // if (soma!=0){
-    //     printf("%d\n", (soma/5));
-    // }
-    soma = soma - buffer[index];
+    sum = sum - buffer[index];
+
     buffer[index] = n;
     
-    soma+=buffer[index];
-    return soma/5;
+    sum+=buffer[index];
+
+    return sum/5;
 }
 
 
 int media_movel_y(uint16_t n, int index){
     static int buffer[5] = {0, 0 ,0 ,0 ,0};
-    static int soma = 0;
+    static int sum = 0;
 
-    // if (soma!=0){
-    //     printf("%d\n", (soma/5));
-    // }
-    soma = soma - buffer[index];
+    sum = sum - buffer[index];
+
     buffer[index] = n;
     
-    soma+=buffer[index];
-    return soma/5;
+    sum+=buffer[index];
+
+    return sum/5;
 }
 
 void y_task(void *p){
+    //GP27
+    adc_gpio_init(27);
 
-    adc_gpio_init(27); // gpio 27
     static int i = 0;
     static adc_t adc;
     adc.axis = 1;
-    // float conversion_factor =  3.3/(1<<12);
-
     
     while(1){
         adc_select_input(1);
         uint16_t result = adc_read();  
-        // printf("result:%d\n", result);
-
         
         int result_media_mov = media_movel_y(result,i);
 
-        // primeira normalizacao:
         result_media_mov = result_media_mov - (((1<<12)/2) - 1);
 
-        // segunda normalizacao:
-        result_media_mov = (result_media_mov)/8 ; 
+        result_media_mov = (result_media_mov)/8; 
         
-        if ((result_media_mov > -30) &&(result_media_mov < 30)){
+        if ((result_media_mov > -30) &&(result_media_mov < 30)) {
             adc.val= 0;
-        }else{
-            adc.val = -result_media_mov;
-            // printf("adc.val : %d\n", result_media_mov);
-        }
+        } else {adc.val = -result_media_mov;}
     
-       if (adc.val != 0){
+       if (adc.val != 0) {xQueueSend(xQueueADC,&adc,0); }
 
-            xQueueSend(xQueueADC,&adc,0);
-        }
-
-
-        // index circular
         i = (i+1)%5;
-
 
         vTaskDelay(pdMS_TO_TICKS(11));
     }
 }
 
-void x_task(void *p){
-
-    adc_gpio_init(26); // gpio 26
+void x_task(void *p) {
+    //GP26
+    adc_gpio_init(26);
     static int i = 0;
     static adc_t adc;
     adc.axis = 0;
-    // float conversion_factor =  3.3/(1<<12);
 
     while(1){
         adc_select_input(0); 
         uint16_t result = adc_read();  
 
-        // printf("result:%d\n", result);
-
         int result_media_mov = media_movel_x(result,i);
 
-        // primeira normalizacao:
         result_media_mov = result_media_mov - (((1<<12)/2) - 1);
 
-        // segunda normalizacao:
         result_media_mov = (result_media_mov)/8 ; 
 
         
-        if ((result_media_mov > -30) &&(result_media_mov < 30)){
-            adc.val = 0;
-            // printf("adc.val : 0\n");
-            
-        }else{
-            adc.val = result_media_mov;
-            // printf("adc.val : %d\n", result_media_mov);
-        }
-        
-        if (adc.val != 0){
+        if ((result_media_mov > -30) &&(result_media_mov < 30)) {adc.val = 0;}
 
-            xQueueSend(xQueueADC,&adc,0);
-        }
+        else {adc.val = result_media_mov;}
 
-        // index circular
+        if (adc.val != 0) {xQueueSend(xQueueADC,&adc,0);}
+
         i = (i+1)%5;
-
 
         vTaskDelay(pdMS_TO_TICKS(10));
     }
-
-
 }
 
 
@@ -251,29 +219,20 @@ void uart_task(void *p){
     while(1){
 
         if(xQueueReceive(xQueueADC, &adc, portMAX_DELAY)){
-            // printf("%d , %d\n", adc.axis, adc.val);
-
-            // byte de sincronismo
+            //sync byte
             uart_putc_raw(uart0, 0xFF);
 
-            // byte representando eixo
+            //axis byte
             uart_putc_raw(uart0, adc.axis);
 
-            // LSB
+            //LSB
             uart_putc_raw(uart0, adc.val);
-            // MSB
-            uart_putc_raw(uart0, adc.val >> 8);
 
-            // stop byte
-            // uart_putc_raw(uart0, -1);
-        }
-        
-                
+            //MSB
+            uart_putc_raw(uart0, adc.val >> 8);
+        }            
     }
 }
-
-
-
 
 int main() {
     stdio_init_all();
@@ -287,8 +246,7 @@ int main() {
     xTaskCreate(y_task, "Task 3", 1024, NULL, 1, NULL);
     xTaskCreate(uart_task, "Task 4", 1024, NULL, 1, NULL);
 
-
     vTaskStartScheduler();
 
-    while (true);
+    while (true) {};
 }
