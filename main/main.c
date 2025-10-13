@@ -4,17 +4,24 @@
 
 #include <stdio.h>
 #include "pico/stdlib.h"
+#include "adc.h"
 
 #include "hardware/gpio.h"
 #include "hardware/i2c.h"
+#include "hardware/adc.h"
+
 #include "pico/stdlib.h"
 #include "pins.h"
 #include "ssd1306.h"
 
+#define UART_TX_PIN 0
+#define UART_RX_PIN 1
+
 // === Definições para SSD1306 ===
 ssd1306_t disp;
 
-QueueHandle_t xQueueBtn;
+
+QueueHandle_t xQueueBtn, xQueueADC;
 
 // == funcoes de inicializacao ===
 void btn_callback(uint gpio, uint32_t events) {
@@ -111,12 +118,175 @@ void task_1(void *p) {
         }
     }
 }
+// === Funcoes do ADC ===
+
+
+int media_movel_x(uint16_t n, int index){
+    static int buffer[5] = {0, 0 ,0 ,0 ,0};
+    static int soma = 0;
+
+    // if (soma!=0){
+    //     printf("%d\n", (soma/5));
+    // }
+    soma = soma - buffer[index];
+    buffer[index] = n;
+    
+    soma+=buffer[index];
+    return soma/5;
+}
+
+
+int media_movel_y(uint16_t n, int index){
+    static int buffer[5] = {0, 0 ,0 ,0 ,0};
+    static int soma = 0;
+
+    // if (soma!=0){
+    //     printf("%d\n", (soma/5));
+    // }
+    soma = soma - buffer[index];
+    buffer[index] = n;
+    
+    soma+=buffer[index];
+    return soma/5;
+}
+
+void y_task(void *p){
+
+    adc_gpio_init(27); // gpio 27
+    static int i = 0;
+    static adc_t adc;
+    adc.axis = 1;
+    // float conversion_factor =  3.3/(1<<12);
+
+    
+    while(1){
+        adc_select_input(1);
+        uint16_t result = adc_read();  
+        // printf("result:%d\n", result);
+
+        
+        int result_media_mov = media_movel_y(result,i);
+
+        // primeira normalizacao:
+        result_media_mov = result_media_mov - (((1<<12)/2) - 1);
+
+        // segunda normalizacao:
+        result_media_mov = (result_media_mov)/8 ; 
+        
+        if ((result_media_mov > -30) &&(result_media_mov < 30)){
+            adc.val= 0;
+        }else{
+            adc.val = -result_media_mov;
+            // printf("adc.val : %d\n", result_media_mov);
+        }
+    
+       if (adc.val != 0){
+
+            xQueueSend(xQueueADC,&adc,0);
+        }
+
+
+        // index circular
+        i = (i+1)%5;
+
+
+        vTaskDelay(pdMS_TO_TICKS(11));
+    }
+}
+
+void x_task(void *p){
+
+    adc_gpio_init(26); // gpio 26
+    static int i = 0;
+    static adc_t adc;
+    adc.axis = 0;
+    // float conversion_factor =  3.3/(1<<12);
+
+    while(1){
+        adc_select_input(0); 
+        uint16_t result = adc_read();  
+
+        // printf("result:%d\n", result);
+
+        int result_media_mov = media_movel_x(result,i);
+
+        // primeira normalizacao:
+        result_media_mov = result_media_mov - (((1<<12)/2) - 1);
+
+        // segunda normalizacao:
+        result_media_mov = (result_media_mov)/8 ; 
+
+        
+        if ((result_media_mov > -30) &&(result_media_mov < 30)){
+            adc.val = 0;
+            // printf("adc.val : 0\n");
+            
+        }else{
+            adc.val = result_media_mov;
+            // printf("adc.val : %d\n", result_media_mov);
+        }
+        
+        if (adc.val != 0){
+
+            xQueueSend(xQueueADC,&adc,0);
+        }
+
+        // index circular
+        i = (i+1)%5;
+
+
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+
+
+}
+
+
+void uart_task(void *p){
+    adc_t adc;
+    uart_init(uart0, 115200);
+    gpio_set_function(UART_TX_PIN, GPIO_FUNC_UART);
+    gpio_set_function(UART_RX_PIN, GPIO_FUNC_UART);
+    
+    while(1){
+
+        if(xQueueReceive(xQueueADC, &adc, portMAX_DELAY)){
+            // printf("%d , %d\n", adc.axis, adc.val);
+
+            // byte de sincronismo
+            uart_putc_raw(uart0, 0xFF);
+
+            // byte representando eixo
+            uart_putc_raw(uart0, adc.axis);
+
+            // LSB
+            uart_putc_raw(uart0, adc.val);
+            // MSB
+            uart_putc_raw(uart0, adc.val >> 8);
+
+            // stop byte
+            // uart_putc_raw(uart0, -1);
+        }
+        
+                
+    }
+}
+
+
+
 
 int main() {
     stdio_init_all();
+    adc_init();
 
     xQueueBtn = xQueueCreate(32, sizeof(uint));
+    xQueueADC = xQueueCreate(10, sizeof(adc_t));
+
     xTaskCreate(task_1, "Task 1", 8192, NULL, 1, NULL);
+    xTaskCreate(x_task, "Task 2", 1024, NULL, 1, NULL);
+    xTaskCreate(y_task, "Task 3", 1024, NULL, 1, NULL);
+    xTaskCreate(uart_task, "Task 4", 1024, NULL, 1, NULL);
+
 
     vTaskStartScheduler();
 
